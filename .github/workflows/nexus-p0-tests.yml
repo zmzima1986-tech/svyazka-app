@@ -18,23 +18,57 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Extract uploaded project ZIP
+          path: checkout
+      - name: Prepare project and record source identity
         working-directory: .
+        shell: python
         run: |
-          set -euo pipefail
-          test -f Svyazka.zip
-          unzip -tq Svyazka.zip
-          mkdir p0-input
-          unzip -q Svyazka.zip -d p0-input
-          if [[ -f p0-input/NexusIA/gradlew ]]; then
-            mv p0-input/NexusIA p0-source
-          elif [[ -f p0-input/gradlew ]]; then
-            mv p0-input p0-source
-          else
-            echo 'Project root not found in Svyazka.zip' >&2
-            exit 1
-          fi
-          test -f p0-source/scripts/run-android-p0-ci.sh
+          import hashlib, os, shutil, stat, zipfile
+          from pathlib import Path, PurePosixPath
+          src, out = Path("checkout"), Path("p0-source")
+          archive = src / "Svyazka.zip"
+          if archive.is_file():
+              with zipfile.ZipFile(archive) as z:
+                  entries = z.infolist()
+                  if len(entries) > 20000 or sum(i.file_size for i in entries) > 512 * 1024 * 1024:
+                      raise ValueError("Source archive exceeds checkout limits")
+                  names = {i.filename for i in entries}
+                  if len(names) != len(entries):
+                      raise ValueError("Duplicate source entry")
+                  prefix = "NexusIA/" if "NexusIA/gradlew" in names else ""
+                  if prefix + "gradlew" not in names:
+                      raise ValueError("Project root missing")
+                  out.mkdir()
+                  for info in entries:
+                      name = info.filename
+                      parts = name.rstrip("/").split("/")
+                      if (not name.startswith(prefix) or any(p in ("", ".", "..") for p in parts)
+                              or chr(92) in name or ":" in parts[0] or stat.S_ISLNK(info.external_attr >> 16)):
+                          raise ValueError("Unsafe source entry")
+                      relative = PurePosixPath(name[len(prefix):])
+                      target = out.joinpath(*relative.parts)
+                      if info.is_dir():
+                          target.mkdir(parents=True, exist_ok=True)
+                          continue
+                      target.parent.mkdir(parents=True, exist_ok=True)
+                      with z.open(info) as source, target.open("xb") as dest:
+                          shutil.copyfileobj(source, dest)
+                      if (info.external_attr >> 16) & 0o111:
+                          target.chmod(0o755)
+              identity = "source_zip_sha256=" + hashlib.sha256(archive.read_bytes()).hexdigest()
+          else:
+              tree = src / "NexusIA" if (src / "NexusIA/gradlew").is_file() else src
+              if not (tree / "gradlew").is_file():
+                  raise FileNotFoundError("Svyazka.zip or project gradlew")
+              shutil.copytree(tree, out, ignore=shutil.ignore_patterns(".git"))
+              identity = "source=checkout"
+          manifest = out / "docs/SOURCE_CURRENT_SHA256.txt"
+          identity += "\nmanifest_sha256=" + hashlib.sha256(manifest.read_bytes()).hexdigest()
+          identity += "\ncommit=" + os.environ["GITHUB_SHA"] + "\n"
+          evidence = out / "build/p0-evidence"
+          (evidence / "local").mkdir(parents=True, exist_ok=True)
+          for record in [evidence / "source.txt", evidence / "local/source.txt"]:
+              record.write_text(identity, encoding="utf-8")
       - uses: actions/setup-java@v4
         id: java
         with:
@@ -104,7 +138,7 @@ jobs:
 
   android-regression:
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 150
     strategy:
       fail-fast: false
       matrix:
@@ -112,7 +146,7 @@ jobs:
           - api: 35
             runs: 3
           - api: 30
-            runs: 1
+            runs: 3
     defaults:
       run:
         working-directory: p0-source
@@ -120,23 +154,57 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Extract uploaded project ZIP
+          path: checkout
+      - name: Prepare project and record source identity
         working-directory: .
+        shell: python
         run: |
-          set -euo pipefail
-          test -f Svyazka.zip
-          unzip -tq Svyazka.zip
-          mkdir p0-input
-          unzip -q Svyazka.zip -d p0-input
-          if [[ -f p0-input/NexusIA/gradlew ]]; then
-            mv p0-input/NexusIA p0-source
-          elif [[ -f p0-input/gradlew ]]; then
-            mv p0-input p0-source
-          else
-            echo 'Project root not found in Svyazka.zip' >&2
-            exit 1
-          fi
-          test -f p0-source/scripts/run-android-p0-ci.sh
+          import hashlib, os, shutil, stat, zipfile
+          from pathlib import Path, PurePosixPath
+          src, out = Path("checkout"), Path("p0-source")
+          archive = src / "Svyazka.zip"
+          if archive.is_file():
+              with zipfile.ZipFile(archive) as z:
+                  entries = z.infolist()
+                  if len(entries) > 20000 or sum(i.file_size for i in entries) > 512 * 1024 * 1024:
+                      raise ValueError("Source archive exceeds checkout limits")
+                  names = {i.filename for i in entries}
+                  if len(names) != len(entries):
+                      raise ValueError("Duplicate source entry")
+                  prefix = "NexusIA/" if "NexusIA/gradlew" in names else ""
+                  if prefix + "gradlew" not in names:
+                      raise ValueError("Project root missing")
+                  out.mkdir()
+                  for info in entries:
+                      name = info.filename
+                      parts = name.rstrip("/").split("/")
+                      if (not name.startswith(prefix) or any(p in ("", ".", "..") for p in parts)
+                              or chr(92) in name or ":" in parts[0] or stat.S_ISLNK(info.external_attr >> 16)):
+                          raise ValueError("Unsafe source entry")
+                      relative = PurePosixPath(name[len(prefix):])
+                      target = out.joinpath(*relative.parts)
+                      if info.is_dir():
+                          target.mkdir(parents=True, exist_ok=True)
+                          continue
+                      target.parent.mkdir(parents=True, exist_ok=True)
+                      with z.open(info) as source, target.open("xb") as dest:
+                          shutil.copyfileobj(source, dest)
+                      if (info.external_attr >> 16) & 0o111:
+                          target.chmod(0o755)
+              identity = "source_zip_sha256=" + hashlib.sha256(archive.read_bytes()).hexdigest()
+          else:
+              tree = src / "NexusIA" if (src / "NexusIA/gradlew").is_file() else src
+              if not (tree / "gradlew").is_file():
+                  raise FileNotFoundError("Svyazka.zip or project gradlew")
+              shutil.copytree(tree, out, ignore=shutil.ignore_patterns(".git"))
+              identity = "source=checkout"
+          manifest = out / "docs/SOURCE_CURRENT_SHA256.txt"
+          identity += "\nmanifest_sha256=" + hashlib.sha256(manifest.read_bytes()).hexdigest()
+          identity += "\ncommit=" + os.environ["GITHUB_SHA"] + "\n"
+          evidence = out / "build/p0-evidence"
+          (evidence / "local").mkdir(parents=True, exist_ok=True)
+          for record in [evidence / "source.txt", evidence / "local/source.txt"]:
+              record.write_text(identity, encoding="utf-8")
       - uses: actions/setup-java@v4
         id: java
         with:
@@ -178,11 +246,10 @@ jobs:
       - name: Enable KVM for Android emulator
         id: kvm
         if: ${{ !cancelled() && steps.integrity.outcome == 'success' && steps.build_apks.outcome == 'success' }}
+        shell: bash
         run: |
-          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
-          sudo udevadm control --reload-rules
-          sudo udevadm trigger --name-match=kvm
-          test -r /dev/kvm && test -w /dev/kvm
+          mkdir -p build/p0-evidence
+          bash scripts/prepare-android-emulator.sh 2>&1 | tee build/p0-evidence/kvm.log
       - name: Run real Android probes
         if: ${{ !cancelled() && steps.integrity.outcome == 'success' && steps.build_apks.outcome == 'success' && steps.kvm.outcome == 'success' }}
         uses: reactivecircus/android-emulator-runner@v2
@@ -191,7 +258,9 @@ jobs:
           target: google_apis
           arch: x86_64
           disable-animations: true
-          script: cd p0-source && mkdir -p build/p0-evidence && sha256sum ../Svyazka.zip > build/p0-evidence/source-zip-sha256.txt && bash scripts/run-android-p0-ci.sh ${{ matrix.runs }}
+          disable-linux-hw-accel: auto
+          emulator-boot-timeout: 900
+          script: cd "$GITHUB_WORKSPACE/p0-source" && bash scripts/run-android-p0-ci.sh ${{ matrix.runs }} ${{ matrix.api }}
       - name: Upload reports even when tests fail
         if: always()
         uses: actions/upload-artifact@v4

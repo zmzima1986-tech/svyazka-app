@@ -145,8 +145,10 @@ jobs:
         include:
           - api: 35
             runs: 3
+            target: google_apis
           - api: 30
             runs: 3
+            target: default
     defaults:
       run:
         working-directory: p0-source
@@ -255,7 +257,7 @@ jobs:
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: ${{ matrix.api }}
-          target: google_apis
+          target: ${{ matrix.target }}
           arch: x86_64
           disable-animations: true
           disable-linux-hw-accel: auto
